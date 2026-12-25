@@ -1,7 +1,7 @@
 #!/bin/sh
 # Remove the CMCC "wifiaudit" (Hy-Audit) plugin from a ZTE UNP720Z ONT and stop it from coming back.
-# Run as root on the ONT (e.g. over the management Telnet).
-# Keeps Telnet and all other services untouched. Back up first:
+# Run as root on the ONT.
+# Keeps all other services untouched. Back up first:
 #   tar -cf /var/tmp/wifiaudit.bak.tar -C /usr/local/osgi/local/osgi wifiaudit wifiaudit_bak
 set -u
 B=/usr/local/osgi/local/osgi/wifiaudit
