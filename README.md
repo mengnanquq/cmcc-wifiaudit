@@ -13,6 +13,7 @@ This is **not** the same plugin as China Telecom's `m01-b01-inner`. It is a Chin
 | 3 | **Extracts IMEI / IMSI from plaintext HTTP** traffic | `l7-audit` strings: `imei=([\d]*?)(;|&|$)`, `"imei"\:"([\d]*?)"`, `imsi=...`, `get_imei_and_imsi_info`; log line `get_imei_and_imsi_info ... imei:019559994553081` |
 | 4 | **Remote command channel and self-update** from the operator's server | `plugin_ctl` downloads and executes arbitrary binaries over plain HTTP (`wget http://%s/%s -O /tmp/plugin_ctl`, md5 check, `mv` over itself, `system()` of server-pushed commands); `upgrade.conf` → `221.182.31.27:9090` |
 | 5 | **Self-healing / anti-removal**: `cspd` re-copies `plugin_ctl` from a backup dir if it disappears | `cspd` strings + disassembly: `ps \| grep plugin_ctl`, `cp -rf .../wifiaudit_bak/bz/plugin_ctl .../wifiaudit/bz/plugin_ctl` |
+| 6 | **Removing the plugin puts the ONT into a ~2-minute reboot loop**, because `cspd` expects a `plugin_ctl` process containing `wifiaudit` and `pc` reboots the whole box when `cspd` dies | `cspd` `check_sichuan_anshen_process` (strings `Launch wifiaudit starting!!!`, `cp -rf ...`), `/proc/uptime` resets every ~113-135 s, `pc` `system("reboot")`; see Finding 4 |
 
 ## Device
 
@@ -102,6 +103,66 @@ cp -rf /usr/local/osgi/local/osgi/wifiaudit_bak/bz/plugin_ctl /usr/local/osgi/lo
 
 So simply `rm`ing the plugin does not work: the firmware copies `plugin_ctl` back from `wifiaudit_bak/` and relaunches it. A clean removal must neutralize **both** `wifiaudit/bz` and `wifiaudit_bak/bz` (and `fh/bin`), and leave non-executable placeholders at the paths `cspd` copies to.
 
+## Finding 4 — after removing the plugin the ONT reboots every ~2 minutes
+
+`cspd` (PID 802, started by `pc` PID 801) runs `check_sichuan_anshen_process` every 60 s. It does:
+
+```
+ps | grep plugin_ctl > /var/ps        # system()
+(2 s later) fopen("/var/ps") -> fgets() -> unlink("/var/ps")
+strstr(line, "wifiaudit")
+```
+
+- If the first line of `/var/ps` contains `wifiaudit` (i.e. a `plugin_ctl` process is alive), it sleeps **43200 s** and does nothing else.
+- If not, it runs `system("echo 300 > /proc/ffe/ffe_tcp_threshhold")`,
+  `system("echo 300 > /proc/ffe/ffe_udp_threshhold")`,
+  `system("/usr/local/osgi/local/osgi/wifiaudit/bz/plugin_ctl &")`, and on the next round
+  `system("cp -rf .../wifiaudit_bak/bz/plugin_ctl .../wifiaudit/bz/plugin_ctl")`, alternating every 60 s.
+
+With the plugin removed (`plugin_ctl` left as a `d---------` placeholder directory, see above),
+`plugin_ctl &` can never start, so `cspd` never sees `wifiaudit` and stays in that 60 s loop.
+The device observed here died ~113-123 s after boot in every run (35 → 54 threads, then all
+threads in `S` state, no oops / no segfault in `dmesg` — i.e. `cspd` was killed / exited and pc's
+`waitpid` saw it die). `pc` then does:
+
+- `waitpid()` → `"SIGNALED by %s"` (or exit) → name is in its 8-entry exception list
+  (`cspd`, `gpon_omci`, `osgid`, `voip`, `telnetd`, `httpd`, `phoneapp`, `ctsgw_proxyd`)
+  → logs `pc found exception:the system is begining to restart` → `sleep(1)` → `system("reboot")`.
+
+Proof that this is `pc`'s doing: a manual `killall -9 cspd` produces `sh -c reboot` within 2 s.
+Result on the wire: the ONT reboots every ~2 minutes (uptime resets at ~113-135 s), the LAN link
+drops for a few seconds each time — the user-perceived "unstable network". `onurestartcnt.txt`
+counts these restarts (34 at the time of the investigation).
+
+```
+# disassembly of /bin/pc (md5 a584214724874812334aec895290a941), main/HandleExcpSignal:
+11ce8:  printf("pc found exception:the system is begining to restart") ; sleep(1); system("reboot")
+# cspd call sites to system() in check_sichuan_anshen_process (0x127c4c..0x127e20):
+  0x127c90/0x127d44/0x127d70/0x127d9c : "echo 300 > /proc/ffe/ffe_*_threshhold" / "...plugin_ctl &"
+  0x127df4 : "cp -rf .../wifiaudit_bak/bz/plugin_ctl .../wifiaudit/bz/plugin_ctl"
+  0x127cdc : strstr(line, "wifiaudit") -> sleep(0xa8c0) [43200 s]
+```
+
+### Workaround: a dummy `plugin_ctl` that is not the audit plugin
+
+Make `cspd` see a `wifiaudit` process **without running the audit binaries**: replace
+`/usr/local/osgi/local/osgi/wifiaudit/bz/plugin_ctl` (the 000 placeholder directory) with a
+tiny script whose path still contains `wifiaudit`:
+
+```sh
+#!/bin/sh
+sleep 999999
+```
+
+`chmod 777`. On the next round the `ps | grep plugin_ctl` output is
+`{plugin_ctl} /bin/sh /usr/local/osgi/local/osgi/wifiaudit/bz/plugin_ctl`, which contains
+`wifiaudit`, so `cspd` goes to the `sleep(43200)` branch and the reboot loop stops. The real
+audit binaries (`l7-audit`, `appmonitor`, and the configs) stay as 000 placeholders and never run.
+
+Verified on the live ONT: with the script in place uptime went 264 s, >400 s, and after a manual
+`reboot` the ONT came back, `cspd` started `plugin_ctl` itself at uptime ~58 s, and the box stayed
+up (250 s+, no `/var/ps`, no connections to 221.182.x). Before the change it never passed ~135 s.
+
 ## What we changed on the device (and how to undo)
 
 Backups of every file touched are in `backup/` (not published; see "Responsible disclosure" below). The fix only removes the audit plugin and its self-healing sources; all other services are left untouched:
@@ -113,6 +174,7 @@ Backups of every file touched are in `backup/` (not published; see "Responsible 
    - `/usr/local/osgi/local/osgi/wifiaudit/fh/bin/{fhcontrol,fhwifiauth,pacinspection,fhstart.sh}`
    - the same set under `/usr/local/osgi/local/osgi/wifiaudit_bak/`
 3. Deleted runtime logs `/var/tmp/audit/l7pattern.log`, `/var/tmp/log_appmonitor`, `/var/tmp/plugin_ctl_log`, `/var/tmp/capture.log`.
+4. **After the reboot loop was found (Finding 4)**: put a dummy `plugin_ctl` script in place of the `wifiaudit/bz/plugin_ctl` placeholder (see Finding 4) so `cspd` goes to `sleep(43200)` and does not reboot the ONT every 2 minutes. The 000 placeholders for the real binaries/configs remain.
 
 Why directories instead of plain `rm`: `cspd` runs `cp -rf .../wifiaudit_bak/bz/plugin_ctl .../wifiaudit/bz/plugin_ctl`. With an existing directory at the destination, `cp` copies *into* it (`plugin_ctl/plugin_ctl`) and the original path stays a non-executable directory, so `plugin_ctl &` fails with "Permission denied". Verified: after 65+ seconds and a full `appmonitor` cycle, no `plugin_ctl`/`appmonitor`/`l7-audit` process reappeared and no file was restored.
 
@@ -136,3 +198,4 @@ The vendor binaries can be obtained from any affected ONT; MD5s are in `evidence
 ## Timeline
 
 - 2026-12-26: findings collected on a live CMCC `UNP720Z` ONT; plugin removed and verified not to return.
+- 2026-12-27: ONT found rebooting every ~2 min after the removal; root cause traced to `cspd`'s `check_sichuan_anshen_process` loop + `pc`'s `system("reboot")` on exception; dummy `plugin_ctl` workaround applied and verified (no reboot for >400 s, survives `reboot`).

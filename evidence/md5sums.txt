@@ -1,3 +1,5 @@
 e2abcd2438e406a2c23e959b945035c2  /usr/local/osgi/local/osgi/wifiaudit/bz/plugin_ctl
 36c506a4e72778d6ff9f76aa15c2864b  /usr/local/osgi/local/osgi/wifiaudit/bz/appmonitor
 b58675d90195b382e097a52d60eacce3  /usr/local/osgi/local/osgi/wifiaudit/bz/l7-audit
+74bebee56a2ff1d02c51247d41ec3580  /bin/cspd
+a584214724874812334aec895290a941  /bin/pc

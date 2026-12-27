@@ -29,5 +29,23 @@ done
 
 rm -f /var/tmp/audit/l7pattern.log /var/tmp/log_appmonitor /var/tmp/plugin_ctl_log /var/tmp/capture.log
 
+# The firmware's cspd (check_sichuan_anshen_process) polls every 60 s:
+#   ps | grep plugin_ctl > /var/ps ; strstr(line, "wifiaudit")
+# If no "wifiaudit" process is found it keeps launching/restoring the plugin with system(),
+# and the ONT ends up rebooting every ~2 minutes (cspd dies, pc runs system("reboot")).
+# Give cspd a harmless process whose path contains "wifiaudit" instead: a dummy script.
+# (The real audit binaries/configs above stay 000 placeholders and never run.)
+rm -rf "$B/bz/plugin_ctl"
+printf '#! /bin/sh\nsleep 999999\n' > "$B/bz/plugin_ctl"
+chmod 777 "$B/bz/plugin_ctl"
+# cspd starts it on its next round: system(".../wifiaudit/bz/plugin_ctl &")
+# Wait for that so /var/ps sees it, then cspd goes to sleep(43200).
+i=0
+while [ $i -lt 70 ]; do
+  ps | grep -w plugin_ctl | grep -v grep >/dev/null 2>&1 && break
+  sleep 1; i=$((i+1))
+done
+ps | grep -w plugin_ctl | grep -v grep || { "$B/bz/plugin_ctl" >/dev/null 2>&1 & }
+
 echo "remaining processes:"
 ps | grep -e plugin_ctl -e appmonitor -e l7-audit | grep -v grep
