@@ -36,7 +36,7 @@ rm -f /var/tmp/audit/l7pattern.log /var/tmp/log_appmonitor /var/tmp/plugin_ctl_l
 # Give cspd a harmless process whose path contains "wifiaudit" instead: a dummy script.
 # (The real audit binaries/configs above stay 000 placeholders and never run.)
 rm -rf "$B/bz/plugin_ctl"
-printf '#! /bin/sh\nsleep 999999\n' > "$B/bz/plugin_ctl"
+printf '#! /bin/sh\nwhile :; do sleep 3600; done\n' > "$B/bz/plugin_ctl"
 chmod 777 "$B/bz/plugin_ctl"
 # cspd starts it on its next round: system(".../wifiaudit/bz/plugin_ctl &")
 # Wait for that so /var/ps sees it, then cspd goes to sleep(43200).

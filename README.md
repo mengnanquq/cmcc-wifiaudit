@@ -151,13 +151,19 @@ tiny script whose path still contains `wifiaudit`:
 
 ```sh
 #!/bin/sh
-sleep 999999
+while :; do sleep 3600; done
 ```
 
 `chmod 777`. On the next round the `ps | grep plugin_ctl` output is
 `{plugin_ctl} /bin/sh /usr/local/osgi/local/osgi/wifiaudit/bz/plugin_ctl`, which contains
 `wifiaudit`, so `cspd` goes to the `sleep(43200)` branch and the reboot loop stops. The real
 audit binaries (`l7-audit`, `appmonitor`, and the configs) stay as 000 placeholders and never run.
+
+The script loops forever on purpose: `cspd` wakes from the 12-hour `sleep(43200)` and polls again.
+If the dummy process is still there it simply sleeps another 12 hours; if it had exited (e.g. a
+one-shot `sleep 999999`), `cspd` would take the "Launch" branch again and re-run
+`system(".../plugin_ctl &")`, which restarts the same script and, 60 s later, matches `wifiaudit`
+again — so the dummy never disappears and the reboot loop never comes back.
 
 Verified on the live ONT: with the script in place uptime went 264 s, >400 s, and after a manual
 `reboot` the ONT came back, `cspd` started `plugin_ctl` itself at uptime ~58 s, and the box stayed
